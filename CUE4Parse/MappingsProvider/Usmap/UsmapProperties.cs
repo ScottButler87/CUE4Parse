@@ -1,3 +1,5 @@
+using CUE4Parse.UE4.Exceptions;
+
 namespace CUE4Parse.MappingsProvider.Usmap;
 
 public static class UsmapProperties
@@ -36,7 +38,15 @@ public static class UsmapProperties
     public static PropertyType ParsePropertyType(FUsmapReader Ar, IReadOnlyList<string> nameLut)
     {
         var typeEnum = Ar.Read<EPropertyType>();
-        var type = Enum.GetName(typeEnum) ?? string.Empty;
+        // A byte that doesn't match any known EPropertyType value can never be legitimate data -
+        // reject it immediately rather than silently treating it as a property with an empty
+        // type name. This also strengthens any resync-on-failure recovery built on top of this
+        // parser "for free", since a garbage type byte anywhere in a candidate struct's property
+        // tree now aborts that attempt instead of silently appearing to succeed.
+        if (!Enum.IsDefined(typeEnum))
+            throw new ParserException($"Usmap has an unrecognized property type (0x{(byte) typeEnum:X2})");
+
+        var type = Enum.GetName(typeEnum)!;
         string? structType = null;
         PropertyType? innerType = null;
         PropertyType? valueType = null;

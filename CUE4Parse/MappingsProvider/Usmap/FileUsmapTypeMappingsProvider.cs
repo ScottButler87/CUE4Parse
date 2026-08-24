@@ -6,10 +6,11 @@ public class FileUsmapTypeMappingsProvider : UsmapTypeMappingsProvider
     private readonly string _path;
     public string FileName => Path.GetFileName(_path);
 
-    public FileUsmapTypeMappingsProvider(string path, StringComparer? comparer = null)
+    public FileUsmapTypeMappingsProvider(string path, StringComparer? comparer = null, UsmapRecoveryOptions? recoveryOptions = null)
     {
         _stringComparer = comparer;
         _path = path;
+        RecoveryOptions = recoveryOptions;
         Load(path, _stringComparer);
     }
 
