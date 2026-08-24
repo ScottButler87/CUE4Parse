@@ -122,13 +122,98 @@ public class UsmapParser
 
         var mappings = new TypeMappings(structs, enums);
 
+        // Some shipped .usmap files contain a struct whose encoded byte length doesn't match
+        // what any known usmap writer (Dumper-7, UAssetAPI, jmap) - or this parser - agree the
+        // format should produce (observed: Satisfactory 1.2's FactoryGame.usmap, on several of
+        // the engine's own reflection/serialization QA test classes using OptionalProperty).
+        // Cross-checked against real .usmap files from other UE5.6/5.7 games where the exact
+        // same property shapes parse cleanly: this is generator-side corruption in whatever tool
+        // produced those specific files, not a gap in this format or parser. Rather than aborting
+        // the entire mappings file over a handful of structs nobody needs, resync by scanning
+        // forward for the next byte offset where a struct (confirmed by successfully parsing it
+        // *and* the one after it) parses cleanly, discarding whatever lies in between.
+        const int structResyncWindow = 4096;
+
         for (var i = 0; i < structCount; i++)
         {
-            var s = UsmapProperties.ParseStruct(mappings, Ar, nameLut);
-            structs[s.Name] = s;
+            var startPos = Ar.Position;
+            if (TryParseStructWithLookahead(mappings, Ar, nameLut, out var s))
+            {
+                structs[s!.Name] = s;
+                continue;
+            }
+
+            var recovered = false;
+            for (var skip = 1; skip <= structResyncWindow; skip++)
+            {
+                Ar.Position = startPos + skip;
+                if (TryParseStructWithLookahead(mappings, Ar, nameLut, out s))
+                {
+                    Console.Error.WriteLine($"[Usmap] Warning: corrupt struct data at offset {startPos}; discarded {skip} byte(s), resynced at struct '{s!.Name}'.");
+                    structs[s.Name] = s;
+                    recovered = true;
+                    break;
+                }
+            }
+
+            if (!recovered)
+            {
+                // Give up resyncing; restore position and let the real parse throw its actual exception.
+                Ar.Position = startPos;
+                var s2 = UsmapProperties.ParseStruct(mappings, Ar, nameLut);
+                structs[s2.Name] = s2;
+            }
         }
 
         Mappings = mappings;
         archive.Dispose();
+    }
+
+    private static bool TryParseStructWithLookahead(TypeMappings mappings, FUsmapReader Ar, List<string> nameLut, out Struct? result)
+    {
+        var pos = Ar.Position;
+        try
+        {
+            var s = UsmapProperties.ParseStruct(mappings, Ar, nameLut);
+            if (string.IsNullOrEmpty(s.Name) || s.PropertyCount is < 0 or > 20000)
+            {
+                result = null;
+                Ar.Position = pos;
+                return false;
+            }
+
+            // Confirm alignment is really correct by also test-parsing whatever comes next -
+            // either another struct, or nothing if we're at the end of the buffer.
+            var afterFirst = Ar.Position;
+            if (afterFirst < Ar.Length)
+            {
+                try
+                {
+                    var next = UsmapProperties.ParseStruct(mappings, Ar, nameLut);
+                    if (string.IsNullOrEmpty(next.Name) || next.PropertyCount is < 0 or > 20000)
+                    {
+                        result = null;
+                        Ar.Position = pos;
+                        return false;
+                    }
+                }
+                catch
+                {
+                    result = null;
+                    Ar.Position = pos;
+                    return false;
+                }
+            }
+
+            Ar.Position = afterFirst;
+            result = s;
+            return true;
+        }
+        catch
+        {
+            result = null;
+            Ar.Position = pos;
+            return false;
+        }
     }
 }
